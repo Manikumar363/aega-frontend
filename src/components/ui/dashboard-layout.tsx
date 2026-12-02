@@ -23,7 +23,8 @@ import {
   UniManagementIcon,
   OfficeIcon,
   RevenueIcon,
-  LeaveManagementIcon
+  LeaveManagementIcon,
+  InterviewManagementIcon
 } from "../ui/icons";
 
 type SvgIcon = React.ComponentType<React.SVGProps<SVGSVGElement>>;
@@ -66,6 +67,8 @@ const resolveIcon = (icon: IconLike): SvgIcon => {
 const agentTopNav: NavItem[] = [
   { icon: DashboardIcon, label: "Dashboard", href: "/agent/dashboard" },
   { icon: OfficeIcon, label: "Company Management", href: "/agent/company-management" },
+  { icon: StudentManagementIcon, label: "Student Management", href: "/agent/student-management" },
+  { icon: InterviewManagementIcon, label: "Interview Management", href: "/agent/interview-management" },
   { icon: AgentManagementIcon, label: "Agent Management", href: "/agent/agent-management" },
   { icon: UniManagementIcon, label: "Uni Management", href: "/agent/university-management" },
   { icon: OfficeIcon, label: "Office", href: "/agent/office-management" },
@@ -200,6 +203,7 @@ const DashboardLayout = ({ children, role }: DashboardLayoutProps) => {
       else if (pathname.includes("/help-center")) label = "Help Center";
       else if (pathname.includes("/agent-management") || pathname.includes("/agentManagement")) label = "Agent Management";
       else if (pathname.includes("/student-management")) label = "Student Management";
+      else if (pathname.includes("/interview-management")) label = "Interview Management";
       else if (pathname.includes("/office-management")) label = "Office Management";
       else if (pathname.includes("/revenue")) label = "Revenue";
       else if (pathname.includes("/leave-management")) label = "Leave Management";
@@ -548,6 +552,28 @@ const DashboardLayout = ({ children, role }: DashboardLayoutProps) => {
                   </div>
                 )}
 
+                {/* Students (Agent role only) */}
+                {role !== "university" && searchResults.students?.length > 0 && (
+                  <div>
+                    <h4 className="text-[10px] font-bold text-[#F68E2D] uppercase tracking-wider mb-1">Students ({searchResults.students.length})</h4>
+                    <div className="space-y-1">
+                      {searchResults.students.map((s: { _id: string; firstName?: string; lastName?: string; emailId?: string; mobileNumber?: string }) => (
+                        <div
+                          key={s._id}
+                          onClick={() => {
+                            setShowSearchDropdown(false);
+                            router.push(`/${role}/student-management`);
+                          }}
+                          className="p-2 bg-white/5 hover:bg-white/10 rounded cursor-pointer transition-colors"
+                        >
+                          <p className="font-bold">{s.firstName} {s.lastName}</p>
+                          <p className="text-[10px] text-white/60">{s.emailId} • {s.mobileNumber || 'Student'}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* CDP Courses */}
                 {searchResults.courses?.length > 0 && (
                   <div>
@@ -570,7 +596,7 @@ const DashboardLayout = ({ children, role }: DashboardLayoutProps) => {
                   </div>
                 )}
 
-                {((role === "university" ? (!searchResults.agents?.length && !searchResults.courses?.length) : (!searchResults.agents?.length && !searchResults.universities?.length && !searchResults.courses?.length))) && (
+                {((role === "university" ? (!searchResults.agents?.length && !searchResults.courses?.length) : (!searchResults.agents?.length && !searchResults.universities?.length && !searchResults.students?.length && !searchResults.courses?.length))) && (
                   <p className="text-center text-white/60 py-2">No matching results found.</p>
                 )}
               </div>

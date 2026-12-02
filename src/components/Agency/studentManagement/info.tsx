@@ -3,11 +3,13 @@
 import React, { useState, useEffect } from "react";
 import { Plus, X, Eye, ChevronDown } from "lucide-react";
 import Preferences from "./preferences";
+import StudentInterviewPanel from "./StudentInterviewPanel";
 import toast from "react-hot-toast";
 
 type StudentInfoProps = {
 	studentId: string;
 	onClose?: () => void;
+	initialTab?: "info" | "preference" | "interviews";
 };
 
 type InfoRow = {
@@ -128,10 +130,10 @@ type StudentApiResponse = {
 	};
 };
 
-const StudentInfo: React.FC<StudentInfoProps> = ({ studentId, onClose }) => {
+const StudentInfo: React.FC<StudentInfoProps> = ({ studentId, onClose, initialTab = "info" }) => {
 	const [studentData, setStudentData] = useState<StudentApiResponse | null>(null);
 	const [loading, setLoading] = useState(true);
-	const [activeTab, setActiveTab] = useState<"info" | "preference">("info");
+	const [activeTab, setActiveTab] = useState<"info" | "preference" | "interviews">(initialTab);
 	const [isEditMode, setIsEditMode] = useState(false);
 	const [isSaving, setIsSaving] = useState(false);
 	const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1146,6 +1148,17 @@ const StudentInfo: React.FC<StudentInfoProps> = ({ studentId, onClose }) => {
 					>
 						Preference
 					</button>
+					<button
+						type="button"
+						onClick={() => setActiveTab("interviews")}
+						className={`pb-2 font-semibold text-sm ${
+							activeTab === "interviews"
+								? "text-[#F68E2D] border-b-2 border-[#F68E2D]"
+								: "text-white/80"
+						}`}
+					>
+						AI Interviews
+					</button>
 				</div>
 				<div className="flex items-center gap-2">
 					<button
@@ -1243,8 +1256,14 @@ const StudentInfo: React.FC<StudentInfoProps> = ({ studentId, onClose }) => {
 						))
 					)}
 				</>
-			) : (
+			) : activeTab === "preference" ? (
 				<Preferences studentId={studentId} />
+			) : (
+				<StudentInterviewPanel
+					studentId={studentId}
+					studentName={`${studentData.firstName} ${studentData.lastName}`.trim()}
+					studentEmail={studentData.emailId}
+				/>
 			)}
 			{showAddUniversityModal && (
 				<div className="fixed inset-0 bg-black/50  flex items-center justify-center z-50">

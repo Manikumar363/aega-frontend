@@ -1,10 +1,22 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { ChevronDown, ChevronUp, ArrowUpRight, Check, Sparkles, Building2, ShieldCheck, Award } from "lucide-react";
-import { toast } from "react-toastify";
+import { ChevronDown, ChevronUp, ArrowUpRight, RefreshCw, AlertCircle, Clock } from "lucide-react";
+import toast from "react-hot-toast";
+import {
+  clearPendingCheckout,
+  createCheckoutSession,
+  getActivePaymentProvider,
+  getPendingCheckout,
+  getSubscriptionAuthToken,
+  savePendingCheckout,
+  verifyCheckoutPayment,
+  type EducatorType,
+  type PaymentProvider,
+  type SubscriptionDetails,
+} from "@/lib/api";
 
 // Custom Slider & Stepper Component matching exact user layout specifications
 interface CustomSliderWidgetProps {
@@ -105,20 +117,115 @@ export default function PricingPage() {
   const [educatorSingleHeiPlan, setEducatorSingleHeiPlan] = useState<"Elements" | "Pro">("Elements");
   const [educatorCollegePlan, setEducatorCollegePlan] = useState<"Elements" | "Pro">("Elements");
 
-  const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
+  const [loadingKey, setLoadingKey] = useState<string | null>(null);
+  const [verifyingPayment, setVerifyingPayment] = useState<boolean>(false);
   const [successBanner, setSuccessBanner] = useState<boolean>(false);
+  const [pendingBanner, setPendingBanner] = useState<boolean>(false);
+  const [failedBanner, setFailedBanner] = useState<string | null>(null);
+  const [verifiedSubscription, setVerifiedSubscription] = useState<SubscriptionDetails | null>(null);
+  const [verificationParams, setVerificationParams] = useState<{
+    orderId?: string;
+    subscriptionId?: string;
+    sessionId?: string;
+    provider?: PaymentProvider;
+  } | null>(null);
+
+  const runBackendVerification = useCallback(
+    async (params: {
+      orderId?: string;
+      subscriptionId?: string;
+      sessionId?: string;
+      provider?: PaymentProvider;
+    }) => {
+      setVerifyingPayment(true);
+      setFailedBanner(null);
+      setPendingBanner(false);
+
+      try {
+        const result = await verifyCheckoutPayment(params);
+        if (result.verified || result.subscription?.status === "active") {
+          setSuccessBanner(true);
+          setPendingBanner(false);
+          setVerifiedSubscription(result.subscription || null);
+          clearPendingCheckout();
+          toast.success("Membership subscription verified and activated!");
+        } else if (result.status === "pending" || result.orderState === "PROCESSING" || result.orderState === "PENDING") {
+          setPendingBanner(true);
+          toast("Payment is still awaiting confirmation from Revolut.");
+        } else {
+          setFailedBanner(
+            result.message || "Payment could not be verified. Please contact support if you were charged."
+          );
+          toast.error(result.message || "Payment verification failed.");
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : "Unable to verify payment status right now.";
+        setPendingBanner(true);
+        toast.error(message);
+      } finally {
+        setVerifyingPayment(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const searchParams = new URLSearchParams(window.location.search);
-      if (searchParams.get("success") === "true") {
-        setSuccessBanner(true);
-        toast.success("🎉 Membership Subscription Activated Successfully!");
-      } else if (searchParams.get("canceled") === "true") {
-        toast.info("Subscription checkout was canceled.");
-      }
+    if (typeof window === "undefined") return;
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const isCanceled =
+      searchParams.get("canceled") === "true" ||
+      searchParams.get("status") === "cancelled" ||
+      searchParams.get("status") === "canceled";
+    const isFailed =
+      searchParams.get("failed") === "true" ||
+      searchParams.get("status") === "failed";
+    const isSuccess = searchParams.get("success") === "true";
+
+    const pendingMeta = getPendingCheckout();
+    const orderId =
+      searchParams.get("_rp_oid") ||
+      searchParams.get("order_id") ||
+      searchParams.get("orderId") ||
+      pendingMeta?.orderId;
+    const subscriptionId =
+      searchParams.get("subscription_id") ||
+      searchParams.get("subscriptionId") ||
+      pendingMeta?.subscriptionId;
+    const sessionId = searchParams.get("session_id") || undefined;
+    const providerParam = searchParams.get("provider") as PaymentProvider | null;
+    const provider: PaymentProvider =
+      providerParam === "stripe" || providerParam === "revolut"
+        ? providerParam
+        : pendingMeta?.provider || getActivePaymentProvider();
+
+    if (isCanceled) {
+      clearPendingCheckout();
+      setFailedBanner("Checkout was canceled. No membership charge was finalized.");
+      toast("Subscription checkout was canceled.");
+      return;
     }
-  }, []);
+
+    if (isFailed) {
+      clearPendingCheckout();
+      setFailedBanner("Payment failed or was declined. Please try again or use another payment method.");
+      toast.error("Payment failed. Please try again.");
+      return;
+    }
+
+    if (isSuccess || (orderId && getSubscriptionAuthToken())) {
+      const token = getSubscriptionAuthToken();
+      if (!token) {
+        setPendingBanner(true);
+        toast("Please sign in to verify your membership payment.");
+        return;
+      }
+
+      const verifyArgs = { orderId, subscriptionId, sessionId, provider };
+      setVerificationParams(verifyArgs);
+      void runBackendVerification(verifyArgs);
+    }
+  }, [runBackendVerification]);
 
   // Calculate price for Elements Card
   const calculateElementsPrice = () => {
@@ -176,56 +283,82 @@ export default function PricingPage() {
     return total;
   };
 
-  const handleCheckout = async (planName: "Elements" | "Pro" | "Customised", customOfficesCount: number = 1, isStartupFlag: boolean = false) => {
+  const handleCheckout = async (
+    planName: "Elements" | "Pro" | "Customised",
+    customOfficesCount: number = 1,
+    isStartupFlag: boolean = false,
+    options?: {
+      buttonKey?: string;
+      educatorType?: EducatorType;
+      agentsCount?: number;
+      tier?: string;
+      businessModel?: string;
+    }
+  ) => {
     if (planName === "Customised") {
       window.location.href = "/contact-us";
       return;
     }
 
-    const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") || sessionStorage.getItem("token") : null;
+    const token = getSubscriptionAuthToken();
 
     if (!token) {
-      toast.info("Please sign in or register to complete your subscription checkout.");
+      toast("Please sign in or register to complete your subscription checkout.");
       window.location.href = "/login?redirect=/pricing";
       return;
     }
 
-    setLoadingPlan(planName);
+    const checkoutKey = options?.buttonKey || `${activeCategory}_${planName}`;
+    const provider = getActivePaymentProvider();
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    setLoadingKey(checkoutKey);
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/subscription/create-checkout-session`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          planName,
-          category: activeCategory === "agents" ? "agent" : "educator",
-          pricingModel,
-          officesCount: customOfficesCount,
-          isStartup: isStartupFlag,
-          hasIcefDiscount,
-          educatorType: "single_hei",
-        }),
+      const data = await createCheckoutSession({
+        provider,
+        planName,
+        category: activeCategory === "agents" ? "agent" : "educator",
+        pricingModel,
+        officesCount: customOfficesCount,
+        agentsCount: options?.agentsCount,
+        tier: options?.tier,
+        businessModel: options?.businessModel,
+        isStartup: isStartupFlag,
+        hasIcefDiscount,
+        educatorType:
+          activeCategory === "sponsors"
+            ? options?.educatorType || "single_hei"
+            : undefined,
+        successUrl: origin ? `${origin}/pricing?success=true&provider=${provider}` : undefined,
+        cancelUrl: origin ? `${origin}/pricing?canceled=true&provider=${provider}` : undefined,
+        failureUrl: origin ? `${origin}/pricing?failed=true&provider=${provider}` : undefined,
       });
 
-      const data = await response.json().catch(() => null);
-
-      if (!response.ok) {
-        throw new Error(data?.error || data?.message || "Checkout creation failed");
-      }
-
-      if (data?.url) {
-        window.location.href = data.url;
+      const redirectUrl = data.checkoutUrl || data.checkout_url || data.url;
+      if (redirectUrl) {
+        savePendingCheckout({
+          provider: data.provider || provider,
+          orderId: data.revolutOrderId || data.orderId,
+          subscriptionId: data.revolutSubscriptionId || data.subscriptionId,
+          planName,
+          createdAt: Date.now(),
+        });
+        window.location.href = redirectUrl;
       } else {
-        toast.success("Subscription activated successfully!");
+        // Only treat as active if backend explicitly returns an active verified subscription
+        if (data.subscription?.status === "active") {
+          setSuccessBanner(true);
+          setVerifiedSubscription(data.subscription);
+          toast.success("Subscription activated successfully!");
+        } else {
+          throw new Error("Hosted checkout URL was not returned by the server.");
+        }
       }
-    } catch (err: any) {
-      toast.error(err.message || "Failed to initiate Stripe checkout.");
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to initiate Revolut checkout.";
+      toast.error(message);
     } finally {
-      setLoadingPlan(null);
+      setLoadingKey(null);
     }
   };
 
@@ -249,7 +382,53 @@ export default function PricingPage() {
       </div>
 
       <div className="relative z-10 mx-auto max-w-7xl px-6 py-16 md:px-10 space-y-12">
-        {/* SUCCESS BANNER */}
+        {/* VERIFICATION / STATUS BANNERS */}
+        {verifyingPayment && (
+          <div className="bg-[#0A1332] border border-[#F7941D] p-6 rounded-lg text-white flex items-center gap-4 shadow-xl">
+            <RefreshCw className="w-6 h-6 text-[#F7941D] animate-spin shrink-0" />
+            <div>
+              <h3 className="font-bold text-base">Verifying Payment with Revolut...</h3>
+              <p className="text-xs text-white/70">
+                Please wait while we confirm your transaction and activate your AEGA membership on the server.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {pendingBanner && !verifyingPayment && !successBanner && (
+          <div className="bg-amber-900/40 border border-amber-400/60 p-6 rounded-lg text-white flex flex-col md:flex-row items-center justify-between gap-4 shadow-xl">
+            <div className="flex items-center gap-3">
+              <Clock className="w-6 h-6 text-amber-400 shrink-0" />
+              <div>
+                <h3 className="font-bold text-base">Payment Awaiting Confirmation</h3>
+                <p className="text-xs text-white/80">
+                  Your membership will activate automatically once Revolut payment verification completes.
+                </p>
+              </div>
+            </div>
+            {verificationParams && (
+              <button
+                type="button"
+                onClick={() => runBackendVerification(verificationParams)}
+                className="bg-amber-500 hover:bg-amber-600 text-black font-bold text-xs uppercase px-5 py-2.5 rounded inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Re-check Verification
+              </button>
+            )}
+          </div>
+        )}
+
+        {failedBanner && !verifyingPayment && (
+          <div className="bg-red-900/40 border border-red-400/60 p-6 rounded-lg text-white flex items-center gap-3 shadow-xl">
+            <AlertCircle className="w-6 h-6 text-red-400 shrink-0" />
+            <div>
+              <h3 className="font-bold text-base">Checkout Not Completed</h3>
+              <p className="text-xs text-white/80">{failedBanner}</p>
+            </div>
+          </div>
+        )}
+
+        {/* SUCCESS BANNER (ONLY SHOWN AFTER BACKEND VERIFICATION) */}
         {successBanner && (
           <div className="bg-gradient-to-r from-emerald-600 to-teal-700 border border-emerald-400 p-6 rounded-lg text-white flex flex-col md:flex-row items-center justify-between gap-4 shadow-xl">
             <div className="flex items-center gap-3">
@@ -258,11 +437,15 @@ export default function PricingPage() {
               </div>
               <div>
                 <h3 className="font-bold text-lg">AEGA Membership Active!</h3>
-                <p className="text-xs text-white/80">Your subscription has been processed successfully. Welcome to the AEGA Network.</p>
+                <p className="text-xs text-white/80">
+                  {verifiedSubscription
+                    ? `Your ${verifiedSubscription.planName} subscription has been verified and activated. Welcome to the AEGA Network.`
+                    : "Your subscription has been verified and processed successfully. Welcome to the AEGA Network."}
+                </p>
               </div>
             </div>
             <Link
-              href="/agent/dashboard"
+              href={verifiedSubscription?.category === "educator" ? "/university/dashboard" : "/agent/dashboard"}
               className="bg-white text-emerald-800 font-bold text-xs uppercase px-6 py-3 rounded hover:bg-emerald-50 transition-colors"
             >
               Go to Dashboard &rarr;
@@ -314,7 +497,7 @@ export default function PricingPage() {
                 <span className="text-xs text-white/70 font-semibold uppercase">Schedule:</span>
                 <select
                   value={pricingModel}
-                  onChange={(e) => setPricingModel(e.target.value as any)}
+                  onChange={(e) => setPricingModel(e.target.value as "overview" | "detailed")}
                   className="bg-[#14112E] border border-white/20 px-3 py-2 text-xs text-white rounded outline-none cursor-pointer w-full max-w-[240px] sm:max-w-none truncate"
                 >
                   <option value="overview">Overview Base Rate (£500 / £1,200 per office)</option>
@@ -408,11 +591,17 @@ export default function PricingPage() {
                   </div>
 
                   <button
-                    onClick={() => handleCheckout("Elements", elementsOffices, elementsIsStartup)}
-                    disabled={loadingPlan === "Elements"}
+                    onClick={() =>
+                      handleCheckout("Elements", elementsOffices, elementsIsStartup, {
+                        buttonKey: "agent_Elements",
+                        tier: elementsTier,
+                        agentsCount: elementsAgentsCount,
+                      })
+                    }
+                    disabled={loadingKey === "agent_Elements"}
                     className="w-full bg-[#F7941D] hover:bg-[#e28518] text-white py-3.5 px-5 font-bold text-[11px] tracking-wider uppercase inline-flex items-center justify-between transition-colors rounded cursor-pointer disabled:opacity-50"
                   >
-                    <span>{loadingPlan === "Elements" ? "PROCESSING..." : "START WITH ELEMENT PLAN"}</span>
+                    <span>{loadingKey === "agent_Elements" ? "PROCESSING..." : "START WITH ELEMENT PLAN"}</span>
                     <ArrowUpRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -538,11 +727,17 @@ export default function PricingPage() {
                   </div>
 
                   <button
-                    onClick={() => handleCheckout("Pro", proOffices, false)}
-                    disabled={loadingPlan === "Pro"}
+                    onClick={() =>
+                      handleCheckout("Pro", proOffices, false, {
+                        buttonKey: "agent_Pro",
+                        businessModel: proType,
+                        agentsCount: proOffices * 75,
+                      })
+                    }
+                    disabled={loadingKey === "agent_Pro"}
                     className="w-full bg-[#F7941D] hover:bg-[#e28518] text-white py-3.5 px-5 font-bold text-[11px] tracking-wider uppercase inline-flex items-center justify-between transition-colors rounded cursor-pointer disabled:opacity-50"
                   >
-                    <span>{loadingPlan === "Pro" ? "PROCESSING..." : "START WITH PRO PLAN"}</span>
+                    <span>{loadingKey === "agent_Pro" ? "PROCESSING..." : "START WITH PRO PLAN"}</span>
                     <ArrowUpRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -727,10 +922,20 @@ export default function PricingPage() {
                   </div>
 
                   <button
-                    onClick={() => handleCheckout(educatorSingleHeiPlan, 1, false)}
-                    className="w-full bg-[#F7941D] hover:bg-[#e28518] text-white py-3.5 px-5 font-bold text-[11px] tracking-wider uppercase inline-flex items-center justify-between transition-colors rounded cursor-pointer mt-2"
+                    onClick={() =>
+                      handleCheckout(educatorSingleHeiPlan, 1, false, {
+                        buttonKey: "educator_single_hei",
+                        educatorType: "single_hei",
+                      })
+                    }
+                    disabled={loadingKey === "educator_single_hei"}
+                    className="w-full bg-[#F7941D] hover:bg-[#e28518] text-white py-3.5 px-5 font-bold text-[11px] tracking-wider uppercase inline-flex items-center justify-between transition-colors rounded cursor-pointer mt-2 disabled:opacity-50"
                   >
-                    <span>START {educatorSingleHeiPlan.toUpperCase()} HEI PLAN</span>
+                    <span>
+                      {loadingKey === "educator_single_hei"
+                        ? "PROCESSING..."
+                        : `START ${educatorSingleHeiPlan.toUpperCase()} HEI PLAN`}
+                    </span>
                     <ArrowUpRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -774,10 +979,20 @@ export default function PricingPage() {
                   </div>
 
                   <button
-                    onClick={() => handleCheckout(educatorCollegePlan, 1, false)}
-                    className="w-full bg-[#F7941D] hover:bg-[#e28518] text-white py-3.5 px-5 font-bold text-[11px] tracking-wider uppercase inline-flex items-center justify-between transition-colors rounded cursor-pointer mt-2"
+                    onClick={() =>
+                      handleCheckout(educatorCollegePlan, 1, false, {
+                        buttonKey: "educator_pathway_college",
+                        educatorType: "pathway_college",
+                      })
+                    }
+                    disabled={loadingKey === "educator_pathway_college"}
+                    className="w-full bg-[#F7941D] hover:bg-[#e28518] text-white py-3.5 px-5 font-bold text-[11px] tracking-wider uppercase inline-flex items-center justify-between transition-colors rounded cursor-pointer mt-2 disabled:opacity-50"
                   >
-                    <span>START {educatorCollegePlan.toUpperCase()} COLLEGE PLAN</span>
+                    <span>
+                      {loadingKey === "educator_pathway_college"
+                        ? "PROCESSING..."
+                        : `START ${educatorCollegePlan.toUpperCase()} COLLEGE PLAN`}
+                    </span>
                     <ArrowUpRight className="w-4 h-4" />
                   </button>
                 </div>

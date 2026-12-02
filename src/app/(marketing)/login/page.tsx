@@ -19,6 +19,7 @@ function SignInContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const roleParam = searchParams.get("role");
+  const redirectParam = searchParams.get("redirect");
 
   useEffect(() => {
     const hostname = window.location.hostname;
@@ -111,11 +112,16 @@ function SignInContent() {
       toast.dismiss();
       toast.success("Login successful!");
 
-      // Redirect to appropriate dashboard
+      // Redirect to safe redirect query target or appropriate dashboard
+      const safeRedirect =
+        redirectParam && redirectParam.startsWith("/") && !redirectParam.startsWith("//")
+          ? redirectParam
+          : activeRole === "agent"
+          ? "/agent/dashboard"
+          : "/university/dashboard";
+
       setTimeout(() => {
-        router.push(
-          activeRole === "agent" ? "/agent/dashboard" : "/university/dashboard"
-        );
+        router.push(safeRedirect);
       }, 1500);
     } catch (error) {
       toast.dismiss();

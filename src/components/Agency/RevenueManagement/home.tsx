@@ -1,98 +1,129 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { ShieldCheck, CreditCard, Calendar, CheckCircle2, AlertCircle, ArrowUpRight, RefreshCw, Download, Layers } from "lucide-react";
-import { toast } from "react-toastify";
+import {
+  ShieldCheck,
+  CreditCard,
+  Calendar,
+  ArrowUpRight,
+  RefreshCw,
+  Layers,
+  AlertTriangle,
+  History,
+} from "lucide-react";
+import toast from "react-hot-toast";
+import {
+  cancelSubscription,
+  fetchPaymentHistory,
+  reactivateSubscription,
+  verifyCheckoutPayment,
+  type PaymentTransaction,
+  type SubscriptionDetails,
+} from "@/lib/api";
 
-interface SubscriptionDetails {
-  _id?: string;
-  planName: "Elements" | "Pro" | "Customised";
-  category: "agent" | "educator";
-  educatorType?: string;
-  officesCount: number;
-  isStartup: boolean;
-  hasIcefDiscount: boolean;
-  amountPaidGbp: number;
-  currency: string;
-  billingCycle: string;
-  stripeCustomerId?: string;
-  stripeSubscriptionId?: string;
-  status: "active" | "canceled" | "past_due" | "unpaid" | "none";
-  currentPeriodStart?: string;
-  currentPeriodEnd?: string;
-  cancelAtPeriodEnd: boolean;
-  createdAt?: string;
-}
+const getStatusBadgeClasses = (status: string) => {
+  const s = status.toLowerCase();
+  if (s === "active" || s === "completed" || s === "paid" || s === "authorised") {
+    return "bg-emerald-500/20 text-emerald-400 border-emerald-500/40";
+  }
+  if (s === "overdue" || s === "failed" || s === "declined" || s === "past_due" || s === "unpaid") {
+    return "bg-red-500/20 text-red-400 border-red-500/40";
+  }
+  if (s === "cancelled" || s === "canceled" || s === "finished") {
+    return "bg-white/10 text-white/70 border-white/25";
+  }
+  return "bg-amber-500/20 text-amber-400 border-amber-500/40";
+};
 
 const RevenueManagementHome: React.FC = () => {
-  const router = useRouter();
   const [loading, setLoading] = useState<boolean>(true);
   const [subscription, setSubscription] = useState<SubscriptionDetails | null>(null);
+  const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
-  const [selectedTxModal, setSelectedTxModal] = useState<boolean>(false);
+  const [showCancelConfirm, setShowCancelConfirm] = useState<boolean>(false);
+  const [selectedTx, setSelectedTx] = useState<PaymentTransaction | null>(null);
 
-  const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
-
-  const fetchSubscriptionDetails = async () => {
+  const loadBillingData = useCallback(async () => {
     setLoading(true);
     try {
-      const token = typeof window !== "undefined" ? localStorage.getItem("token") || sessionStorage.getItem("token") : null;
-      if (!token) {
-        setLoading(false);
-        return;
-      }
-
-      const res = await fetch(`${API_BASE_URL}/api/subscription/subscription-status`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.subscription) {
-          setSubscription(data.subscription);
-        }
-      }
+      const { subscription: sub, transactions: txList } = await fetchPaymentHistory();
+      setSubscription(sub);
+      setTransactions(txList);
     } catch (err) {
       console.error("Failed to fetch subscription:", err);
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchSubscriptionDetails();
   }, []);
 
-  const handleToggleAutoRenew = async () => {
+  useEffect(() => {
+    void loadBillingData();
+  }, [loadBillingData]);
+
+  const isRevolutSubscription = Boolean(
+    subscription &&
+      (subscription.provider === "revolut" ||
+        subscription.revolutSubscriptionId ||
+        subscription.revolutOrderId)
+  );
+
+  const isCancelledStatus = Boolean(
+    subscription &&
+      ["canceled", "cancelled", "finished"].includes(subscription.status.toLowerCase())
+  );
+
+  const handleCancelSubscription = async () => {
     if (!subscription) return;
     setActionLoading(true);
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") || sessionStorage.getItem("token") : null;
-    const endpoint = subscription.cancelAtPeriodEnd
-      ? `${API_BASE_URL}/api/subscription/reactivate-subscription`
-      : `${API_BASE_URL}/api/subscription/cancel-subscription`;
-
     try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      const data = await cancelSubscription(subscription);
+      toast.success(data.message || "Subscription cancelled successfully.");
+      setShowCancelConfirm(false);
+      await loadBillingData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to cancel subscription.";
+      toast.error(message);
+    } finally {
+      setActionLoading(false);
+    }
+  };
 
-      const data = await res.json();
-      if (res.ok) {
-        toast.success(data.message || "Subscription updated successfully.");
-        fetchSubscriptionDetails();
+  const handleToggleStripeAutoRenew = async () => {
+    if (!subscription) return;
+    setActionLoading(true);
+    try {
+      const data = subscription.cancelAtPeriodEnd
+        ? await reactivateSubscription()
+        : await cancelSubscription(subscription);
+      toast.success(data.message || "Subscription updated successfully.");
+      await loadBillingData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Error updating subscription.";
+      toast.error(message);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleVerifyPending = async () => {
+    if (!subscription) return;
+    setActionLoading(true);
+    try {
+      const res = await verifyCheckoutPayment({
+        provider: isRevolutSubscription ? "revolut" : "stripe",
+        orderId: subscription.revolutOrderId || subscription.revolutSetupOrderId,
+        subscriptionId: subscription.revolutSubscriptionId || subscription._id,
+      });
+      if (res.verified || res.subscription?.status === "active") {
+        toast.success("Payment verified and membership activated!");
       } else {
-        toast.error(data.error || "Failed to update subscription.");
+        toast(res.message || "Payment is still awaiting confirmation.");
       }
-    } catch (err: any) {
-      toast.error(err.message || "Error updating subscription.");
+      await loadBillingData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to verify payment.";
+      toast.error(message);
     } finally {
       setActionLoading(false);
     }
@@ -115,17 +146,23 @@ const RevenueManagementHome: React.FC = () => {
         <div>
           <h1 className="text-white text-3xl font-bold tracking-tight">Subscription & Billing Revenue</h1>
           <p className="mt-1 text-white/70 text-sm">
-            View complete transaction details, membership tier status, and billing schedule for this account.
+            View complete transaction details, membership tier status, and Revolut billing schedule for this account.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
-            onClick={() => fetchSubscriptionDetails()}
+            onClick={() => void loadBillingData()}
             className="bg-[#1A163E] hover:bg-[#252055] text-white text-xs font-semibold px-4 py-2.5 rounded border border-white/20 inline-flex items-center gap-2 transition-colors cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Refresh Status
           </button>
+          <Link
+            href="/agent/revenue/recent-transactions"
+            className="bg-[#1A163E] hover:bg-[#252055] text-white text-xs font-semibold px-4 py-2.5 rounded border border-white/20 inline-flex items-center gap-2 transition-colors"
+          >
+            <History className="w-3.5 h-3.5" /> Full Payment History
+          </Link>
           <Link
             href="/pricing"
             className="bg-[#F7941D] hover:bg-[#E38416] text-white text-xs font-bold uppercase px-5 py-2.5 rounded inline-flex items-center gap-2 border border-[#E28C28] transition-colors"
@@ -144,7 +181,7 @@ const RevenueManagementHome: React.FC = () => {
           <div className="max-w-md mx-auto space-y-2">
             <h2 className="text-2xl font-bold text-white">No Active Membership Subscription</h2>
             <p className="text-sm text-white/70">
-              This account does not have an active AEGA membership plan yet. Subscribe to unlock core recognition, compliance health checks, and CDP training.
+              This account does not have an active AEGA membership plan yet. Subscribe via Revolut Checkout to unlock core recognition, compliance health checks, and CDP training.
             </p>
           </div>
           <Link
@@ -160,16 +197,19 @@ const RevenueManagementHome: React.FC = () => {
           <section className="bg-gradient-to-br from-[#0F0B2E] via-[#14113A] to-[#1A163E] border border-[#F7941D]/40 p-8 rounded-xl space-y-6 shadow-2xl relative">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 pb-6 border-b border-white/10">
               <div className="space-y-1">
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <span className="bg-[#F7941D] text-white font-black text-xs uppercase tracking-widest px-3 py-1 rounded">
                     {subscription.planName} TIER
                   </span>
-                  <span className={`text-xs font-bold px-3 py-1 rounded border uppercase tracking-wider ${
-                    subscription.status === "active"
-                      ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/40"
-                      : "bg-amber-500/20 text-amber-400 border-amber-500/40"
-                  }`}>
+                  <span
+                    className={`text-xs font-bold px-3 py-1 rounded border uppercase tracking-wider ${getStatusBadgeClasses(
+                      subscription.status
+                    )}`}
+                  >
                     ● {subscription.status.toUpperCase()}
+                  </span>
+                  <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-white/10 text-white/80 border border-white/15 uppercase tracking-wider">
+                    {isRevolutSubscription ? "REVOLUT" : "STRIPE (LEGACY)"}
                   </span>
                 </div>
                 <h2 className="text-3xl font-extrabold text-white pt-2">
@@ -180,7 +220,7 @@ const RevenueManagementHome: React.FC = () => {
               <div className="text-left lg:text-right">
                 <span className="text-xs text-white/60 uppercase tracking-widest block font-semibold">Total Yearly Amount</span>
                 <span className="text-4xl font-black text-[#F7941D]">
-                  £{subscription.amountPaidGbp.toLocaleString()} <span className="text-xs text-white/60 font-normal">/ YEAR</span>
+                  £{(subscription.amountPaidGbp || 0).toLocaleString()} <span className="text-xs text-white/60 font-normal">/ YEAR</span>
                 </span>
               </div>
             </div>
@@ -202,17 +242,37 @@ const RevenueManagementHome: React.FC = () => {
               </div>
 
               <div className="bg-[#0A0724] border border-white/10 p-4 rounded-lg space-y-1">
-                <span className="text-xs text-white/60 block font-medium">Billing Period End</span>
+                <span className="text-xs text-white/60 block font-medium">
+                  {subscription.nextBillingDate ? "Next Billing Date" : "Billing Period End"}
+                </span>
                 <span className="text-sm font-bold text-white flex items-center gap-2">
                   <Calendar className="w-4 h-4 text-[#F7941D]" />
-                  {subscription.currentPeriodEnd ? new Date(subscription.currentPeriodEnd).toLocaleDateString() : "N/A"}
+                  {subscription.nextBillingDate || subscription.currentPeriodEnd
+                    ? new Date(subscription.nextBillingDate || subscription.currentPeriodEnd!).toLocaleDateString()
+                    : "N/A"}
                 </span>
               </div>
 
               <div className="bg-[#0A0724] border border-white/10 p-4 rounded-lg space-y-1">
-                <span className="text-xs text-white/60 block font-medium">Auto-Renewal</span>
-                <span className={`text-sm font-bold block ${subscription.cancelAtPeriodEnd ? "text-amber-400" : "text-emerald-400"}`}>
-                  {subscription.cancelAtPeriodEnd ? "Cancels at period end" : "Auto-renews yearly"}
+                <span className="text-xs text-white/60 block font-medium">Renewal Status</span>
+                <span
+                  className={`text-sm font-bold block ${
+                    isCancelledStatus || subscription.cancelAtPeriodEnd
+                      ? "text-amber-400"
+                      : subscription.status === "overdue"
+                      ? "text-red-400"
+                      : "text-emerald-400"
+                  }`}
+                >
+                  {isCancelledStatus
+                    ? "Cancelled (No future charges)"
+                    : subscription.cancelAtPeriodEnd
+                    ? "Cancels at period end"
+                    : subscription.status === "pending"
+                    ? "Awaiting initial verification"
+                    : subscription.status === "overdue"
+                    ? "Payment overdue — retry in progress"
+                    : "Auto-renews yearly"}
                 </span>
               </div>
             </div>
@@ -220,39 +280,83 @@ const RevenueManagementHome: React.FC = () => {
             {/* MANAGEMENT CONTROLS */}
             <div className="pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
               <p className="text-xs text-white/70">
-                {subscription.cancelAtPeriodEnd
+                {isCancelledStatus
+                  ? "This subscription is cancelled and no further recurring billing cycles will be charged."
+                  : subscription.status === "pending"
+                  ? "If you completed payment on Revolut Hosted Checkout, click Verify Payment Status to sync with the server."
+                  : isRevolutSubscription
+                  ? "Your Revolut subscription renews automatically each year. Cancelling stops all future recurring billing cycles."
+                  : subscription.cancelAtPeriodEnd
                   ? "Your membership will remain active until the period end date, after which it will not auto-renew."
                   : "Your membership will automatically renew each year. You can toggle auto-renewal at any time."}
               </p>
-              <button
-                onClick={handleToggleAutoRenew}
-                disabled={actionLoading}
-                className={`w-full sm:w-auto px-6 py-2.5 rounded font-bold text-xs uppercase transition-colors cursor-pointer ${
-                  subscription.cancelAtPeriodEnd
-                    ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                    : "bg-amber-600 hover:bg-amber-700 text-white"
-                }`}
-              >
-                {actionLoading ? "Updating..." : subscription.cancelAtPeriodEnd ? "Reactivate Auto-Renewal" : "Cancel Auto-Renewal"}
-              </button>
+
+              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-end">
+                {subscription.status === "pending" && (
+                  <button
+                    onClick={() => void handleVerifyPending()}
+                    disabled={actionLoading}
+                    className="w-full sm:w-auto px-5 py-2.5 rounded font-bold text-xs uppercase bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {actionLoading ? "Checking..." : "Verify Payment Status"}
+                  </button>
+                )}
+
+                {isCancelledStatus ? (
+                  <Link
+                    href="/pricing"
+                    className="w-full sm:w-auto px-6 py-2.5 rounded font-bold text-xs uppercase bg-[#F7941D] hover:bg-[#e28518] text-white text-center transition-colors"
+                  >
+                    Resubscribe / Change Plan
+                  </Link>
+                ) : isRevolutSubscription ? (
+                  <button
+                    onClick={() => setShowCancelConfirm(true)}
+                    disabled={actionLoading}
+                    className="w-full sm:w-auto px-6 py-2.5 rounded font-bold text-xs uppercase bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel Subscription
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => void handleToggleStripeAutoRenew()}
+                    disabled={actionLoading}
+                    className={`w-full sm:w-auto px-6 py-2.5 rounded font-bold text-xs uppercase transition-colors cursor-pointer disabled:opacity-50 ${
+                      subscription.cancelAtPeriodEnd
+                        ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                        : "bg-amber-600 hover:bg-amber-700 text-white"
+                    }`}
+                  >
+                    {actionLoading
+                      ? "Updating..."
+                      : subscription.cancelAtPeriodEnd
+                      ? "Reactivate Auto-Renewal"
+                      : "Cancel Auto-Renewal"}
+                  </button>
+                )}
+              </div>
             </div>
           </section>
 
           {/* SUBSCRIPTION TRANSACTION LOG TABLE */}
           <section className="space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-white text-xl font-bold uppercase tracking-wider">Subscription Transaction History</h2>
-              <span className="text-xs text-white/60">Showing latest billing transaction</span>
+              <h2 className="text-white text-xl font-bold uppercase tracking-wider">
+                Subscription Payment History
+              </h2>
+              <span className="text-xs text-white/60">
+                Showing {transactions.length} {transactions.length === 1 ? "transaction" : "transactions"}
+              </span>
             </div>
 
-            <div className="bg-[#14113A] border border-[#343868] rounded-xl overflow-hidden shadow-xl">
-              <table className="w-full text-left text-sm text-white">
+            <div className="bg-[#14113A] border border-[#343868] rounded-xl overflow-x-auto shadow-xl">
+              <table className="w-full text-left text-sm text-white min-w-[760px]">
                 <thead>
                   <tr className="bg-[#0A0724] border-b border-[#343868] text-xs uppercase tracking-wider text-white/70">
                     <th className="px-6 py-4">Transaction Date</th>
-                    <th className="px-6 py-4">Subscription ID</th>
+                    <th className="px-6 py-4">Order / Subscription ID</th>
                     <th className="px-6 py-4">Membership Plan</th>
-                    <th className="px-6 py-4">Offices</th>
+                    <th className="px-6 py-4">Provider</th>
                     <th className="px-6 py-4">Billing Cycle</th>
                     <th className="px-6 py-4">Amount</th>
                     <th className="px-6 py-4 text-center">Status</th>
@@ -260,46 +364,100 @@ const RevenueManagementHome: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/10">
-                  <tr className="hover:bg-white/5 transition-colors">
-                    <td className="px-6 py-4 font-semibold text-white">
-                      {subscription.createdAt ? new Date(subscription.createdAt).toLocaleDateString() : new Date().toLocaleDateString()}
-                    </td>
-                    <td className="px-6 py-4 font-mono text-xs text-white/80">
-                      {subscription.stripeSubscriptionId || subscription._id || "SUB-AEGA-001"}
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="font-bold text-[#F7941D]">AEGA {subscription.planName}</span>
-                    </td>
-                    <td className="px-6 py-4 font-medium">
-                      {subscription.officesCount} {subscription.officesCount === 1 ? "Office" : "Offices"}
-                    </td>
-                    <td className="px-6 py-4 uppercase text-xs font-semibold text-white/70">
-                      {subscription.billingCycle}
-                    </td>
-                    <td className="px-6 py-4 font-bold text-white">
-                      £{subscription.amountPaidGbp.toLocaleString()} GBP
-                    </td>
-                    <td className="px-6 py-4 text-center">
-                      <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-[10px] font-bold uppercase px-3 py-1 rounded-full">
-                        {subscription.status}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <button
-                        onClick={() => setSelectedTxModal(true)}
-                        className="bg-[#1F1A4D] hover:bg-[#2A2367] text-white text-xs px-3.5 py-1.5 rounded border border-white/20 transition-colors cursor-pointer"
-                      >
-                        View Breakdown
-                      </button>
-                    </td>
-                  </tr>
+                  {transactions.map((tx, idx) => {
+                    const txProvider =
+                      tx.provider ||
+                      (tx.revolutOrderId || tx.revolutSubscriptionId ? "revolut" : "stripe");
+                    const txRef =
+                      tx.revolutOrderId ||
+                      tx.orderId ||
+                      tx.revolutSubscriptionId ||
+                      tx.stripeSubscriptionId ||
+                      tx._id ||
+                      `SUB-AEGA-${idx + 1}`;
+                    const txDate = tx.paidAt || tx.createdAt;
+                    return (
+                      <tr key={tx._id || tx.id || idx} className="hover:bg-white/5 transition-colors">
+                        <td className="px-6 py-4 font-semibold text-white">
+                          {txDate ? new Date(txDate).toLocaleDateString() : "N/A"}
+                        </td>
+                        <td className="px-6 py-4 font-mono text-xs text-white/80 max-w-[200px] truncate" title={txRef}>
+                          {txRef}
+                        </td>
+                        <td className="px-6 py-4">
+                          <span className="font-bold text-[#F7941D]">
+                            AEGA {tx.planName || subscription.planName}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 uppercase text-xs font-bold text-white/80">
+                          {txProvider}
+                        </td>
+                        <td className="px-6 py-4 uppercase text-xs font-semibold text-white/70">
+                          {tx.billingCycle || subscription.billingCycle || "yearly"}
+                        </td>
+                        <td className="px-6 py-4 font-bold text-white">
+                          £{(tx.amountPaidGbp ?? subscription.amountPaidGbp ?? 0).toLocaleString()} {tx.currency || "GBP"}
+                        </td>
+                        <td className="px-6 py-4 text-center">
+                          <span
+                            className={`border text-[10px] font-bold uppercase px-3 py-1 rounded-full ${getStatusBadgeClasses(
+                              tx.status || subscription.status
+                            )}`}
+                          >
+                            {tx.status || subscription.status}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <button
+                            onClick={() => setSelectedTx(tx)}
+                            className="bg-[#1F1A4D] hover:bg-[#2A2367] text-white text-xs px-3.5 py-1.5 rounded border border-white/20 transition-colors cursor-pointer"
+                          >
+                            View Breakdown
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </section>
 
+          {/* CANCEL CONFIRMATION MODAL (REVOLUT) */}
+          {showCancelConfirm && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+              <div className="w-full max-w-md bg-[#14113A] border border-amber-500/60 rounded-xl p-6 text-white shadow-2xl space-y-5">
+                <div className="flex items-center gap-3 text-amber-400">
+                  <AlertTriangle className="w-6 h-6 shrink-0" />
+                  <h3 className="text-lg font-bold text-white">Cancel Revolut Subscription?</h3>
+                </div>
+                <p className="text-sm text-white/80 leading-relaxed">
+                  Cancelling your <strong>AEGA {subscription.planName}</strong> subscription will immediately stop future billing cycles and cancel any pending renewal orders in Revolut.
+                </p>
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCancelConfirm(false)}
+                    disabled={actionLoading}
+                    className="px-4 py-2 rounded border border-white/20 text-xs font-bold uppercase text-white/80 hover:text-white cursor-pointer"
+                  >
+                    Keep Subscription
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelSubscription()}
+                    disabled={actionLoading}
+                    className="px-5 py-2 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-bold uppercase cursor-pointer disabled:opacity-50"
+                  >
+                    {actionLoading ? "Cancelling..." : "Confirm Cancellation"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* TRANSACTION BREAKDOWN MODAL */}
-          {selectedTxModal && (
+          {selectedTx && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
               <div className="w-full max-w-lg bg-[#14113A] border border-[#F7941D] rounded-xl p-6 text-white shadow-2xl space-y-6">
                 <div className="flex items-center justify-between border-b border-white/10 pb-4">
@@ -307,8 +465,8 @@ const RevenueManagementHome: React.FC = () => {
                     <ShieldCheck className="w-5 h-5 text-[#F7941D]" /> Membership Transaction Breakdown
                   </h3>
                   <button
-                    onClick={() => setSelectedTxModal(false)}
-                    className="text-white/60 hover:text-white font-bold text-xl"
+                    onClick={() => setSelectedTx(null)}
+                    className="text-white/60 hover:text-white font-bold text-xl cursor-pointer"
                   >
                     ×
                   </button>
@@ -316,17 +474,43 @@ const RevenueManagementHome: React.FC = () => {
 
                 <div className="space-y-4 text-sm bg-[#0A0724] border border-white/10 p-5 rounded-lg">
                   <div className="flex justify-between border-b border-white/10 pb-2">
+                    <span className="text-white/70">Payment Provider:</span>
+                    <span className="font-bold text-white uppercase">
+                      {selectedTx.provider || (isRevolutSubscription ? "Revolut" : "Stripe")}
+                    </span>
+                  </div>
+                  <div className="flex justify-between border-b border-white/10 pb-2">
                     <span className="text-white/70">Membership Plan:</span>
-                    <span className="font-bold text-white">AEGA {subscription.planName} Tier</span>
+                    <span className="font-bold text-white">AEGA {selectedTx.planName || subscription.planName} Tier</span>
                   </div>
                   <div className="flex justify-between border-b border-white/10 pb-2">
                     <span className="text-white/70">Category:</span>
-                    <span className="font-semibold text-white uppercase">{subscription.category}</span>
+                    <span className="font-semibold text-white uppercase">
+                      {selectedTx.category || subscription.category}
+                    </span>
                   </div>
                   <div className="flex justify-between border-b border-white/10 pb-2">
                     <span className="text-white/70">Covered Offices:</span>
-                    <span className="font-semibold text-white">{subscription.officesCount}</span>
+                    <span className="font-semibold text-white">
+                      {selectedTx.officesCount ?? subscription.officesCount}
+                    </span>
                   </div>
+                  {(selectedTx.revolutOrderId || selectedTx.orderId) && (
+                    <div className="flex justify-between border-b border-white/10 pb-2 gap-4">
+                      <span className="text-white/70 shrink-0">Revolut Order ID:</span>
+                      <span className="font-mono text-xs text-white/90 truncate">
+                        {selectedTx.revolutOrderId || selectedTx.orderId}
+                      </span>
+                    </div>
+                  )}
+                  {selectedTx.revolutSubscriptionId && (
+                    <div className="flex justify-between border-b border-white/10 pb-2 gap-4">
+                      <span className="text-white/70 shrink-0">Revolut Subscription ID:</span>
+                      <span className="font-mono text-xs text-white/90 truncate">
+                        {selectedTx.revolutSubscriptionId}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-b border-white/10 pb-2">
                     <span className="text-white/70">ICEF 10% Discount:</span>
                     <span className="font-semibold text-emerald-400">
@@ -335,16 +519,21 @@ const RevenueManagementHome: React.FC = () => {
                   </div>
                   <div className="flex justify-between border-b border-white/10 pb-2">
                     <span className="text-white/70">Billing Frequency:</span>
-                    <span className="font-semibold text-white uppercase">{subscription.billingCycle}</span>
+                    <span className="font-semibold text-white uppercase">
+                      {selectedTx.billingCycle || subscription.billingCycle}
+                    </span>
                   </div>
                   <div className="flex justify-between pt-2 text-base font-bold text-[#F7941D]">
                     <span>Total Amount Paid:</span>
-                    <span>£{subscription.amountPaidGbp.toLocaleString()} GBP</span>
+                    <span>
+                      £{(selectedTx.amountPaidGbp ?? subscription.amountPaidGbp).toLocaleString()}{" "}
+                      {selectedTx.currency || "GBP"}
+                    </span>
                   </div>
                 </div>
 
                 <button
-                  onClick={() => setSelectedTxModal(false)}
+                  onClick={() => setSelectedTx(null)}
                   className="w-full bg-[#F7941D] hover:bg-[#e28518] text-white py-3 rounded font-bold uppercase text-xs tracking-wider transition-colors cursor-pointer"
                 >
                   Close Breakdown

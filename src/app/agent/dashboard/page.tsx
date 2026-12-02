@@ -1,11 +1,13 @@
 "use client";
 
 import DashboardLayout from "@/components/ui/dashboard-layout";
-import { ComplianceIcon } from "@/components/ui/icons";
+import { ComplianceIcon, StudentManagementIcon } from "@/components/ui/icons";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { getStoredUserData, getAuthToken } from "@/lib/api";
+
+const StudentCardIcon = StudentManagementIcon();
 
 export default function AgentDashboardPage() {
   const router = useRouter();
@@ -19,6 +21,8 @@ export default function AgentDashboardPage() {
     completedCdpHours: 0,
     targetCdpHours: 120
   });
+
+  const [studentCount, setStudentCount] = useState<number>(0);
 
   const [complianceDistribution, setComplianceDistribution] = useState([
     { name: "Agent Compliance", score: 0, color: "#10B981" },
@@ -106,12 +110,12 @@ export default function AgentDashboardPage() {
             const sub = subData.subscription;
             if (sub && sub.status === "active") {
               const paid = Number(sub.amountPaidGbp) || 0;
-              const isPro = sub.planName === "Pro";
+              const isPro = sub.planName === "Pro" || sub.planName === "Customised";
               const isElements = sub.planName === "Elements";
 
               setRevenueDistribution([
                 { label: "Total Revenue", value: `£${paid} GBP`, progress: Math.min(100, Math.round((paid / 500) * 100)), color: "#10B981" },
-                { label: "Pro Tier Revenue", value: isPro ? `£${paid} GBP` : "£0 GBP", progress: isPro ? 100 : 0, color: "#3B82F6" },
+                { label: sub.planName === "Customised" ? "Customised Tier Revenue" : "Pro Tier Revenue", value: isPro ? `£${paid} GBP` : "£0 GBP", progress: isPro ? 100 : 0, color: "#3B82F6" },
                 { label: "Elements Tier Revenue", value: isElements ? `£${paid} GBP` : "£0 GBP", progress: isElements ? 100 : 0, color: "#F59E0B" },
                 { label: "Active Subscriptions", value: "1 Active", progress: 100, color: "#8B5CF6" },
               ]);
@@ -142,6 +146,21 @@ export default function AgentDashboardPage() {
           }
         } catch (cdpErr) {
           console.error("CDP courses fetch error:", cdpErr);
+        }
+
+        // 4. Fetch total managed students count for current agent/counsellor
+        try {
+          const studentsRes = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/api/students`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (studentsRes.ok) {
+            const studentsData = await studentsRes.json();
+            if (Array.isArray(studentsData)) {
+              setStudentCount(studentsData.length);
+            }
+          }
+        } catch (studentErr) {
+          console.error("Students count fetch error:", studentErr);
         }
 
       } catch (error) {
@@ -254,6 +273,33 @@ export default function AgentDashboardPage() {
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+
+        {/* Student Management Quick Overview */}
+        <div className="bg-[#14112E] border border-gray-800 rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-[#F68E2D]/40 transition-colors">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-lg bg-[#F68E2D]/15 text-[#F68E2D] flex items-center justify-center shrink-0">
+              <StudentCardIcon className="w-7 h-7" />
+            </div>
+            <div>
+              <h2 className="text-lg font-semibold text-white">Student Management</h2>
+              <p className="text-sm text-white/60">
+                Manage student profiles, academic records, and university application preferences.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-6 justify-between sm:justify-end">
+            <div className="text-left sm:text-right">
+              <span className="block text-xs uppercase tracking-wider text-white/50">Total Students</span>
+              <span className="text-2xl font-bold text-[#F68E2D]">{studentCount}</span>
+            </div>
+            <Link
+              href="/agent/student-management"
+              className="bg-[#F68E2D] hover:bg-[#e57d1f] text-white text-xs font-bold uppercase px-5 py-3 rounded transition-colors shrink-0"
+            >
+              Manage Students &rarr;
+            </Link>
           </div>
         </div>
       </div>

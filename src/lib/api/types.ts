@@ -214,3 +214,286 @@ export interface CourseProgress {
   updatedAt?: string;
 }
 
+// Subscription & Payment Types (Revolut + Legacy Stripe)
+export type PaymentProvider = "revolut" | "stripe";
+export type SubscriptionPlanName = "Elements" | "Pro" | "Customised";
+export type SubscriptionCategory = "agent" | "educator";
+export type EducatorType = "single_hei" | "pathway_college" | "multi_campus";
+export type SubscriptionStatus =
+  | "active"
+  | "pending"
+  | "overdue"
+  | "canceled"
+  | "cancelled"
+  | "finished"
+  | "past_due"
+  | "unpaid"
+  | "none";
+
+export interface SubscriptionDetails {
+  _id?: string;
+  provider?: PaymentProvider;
+  planName: SubscriptionPlanName;
+  category: SubscriptionCategory;
+  educatorType?: string;
+  pricingModel?: "overview" | "detailed";
+  officesCount: number;
+  agentsCount?: number;
+  tier?: string;
+  businessModel?: string;
+  isStartup: boolean;
+  hasIcefDiscount: boolean;
+  amountPaidGbp: number;
+  amountMinor?: number;
+  currency: string;
+  billingCycle: string;
+  // Revolut Merchant & Billing/Subscriptions API fields
+  revolutCustomerId?: string;
+  revolutPlanId?: string;
+  revolutPlanVariationId?: string;
+  revolutSubscriptionId?: string;
+  revolutSetupOrderId?: string;
+  revolutOrderId?: string;
+  checkoutUrl?: string;
+  // Legacy Stripe fields (retained until Revolut is fully tested)
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  status: SubscriptionStatus;
+  currentPeriodStart?: string;
+  currentPeriodEnd?: string;
+  nextBillingDate?: string;
+  cancelAtPeriodEnd: boolean;
+  canceledAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PaymentTransaction {
+  _id?: string;
+  id?: string;
+  provider?: PaymentProvider;
+  orderId?: string;
+  revolutOrderId?: string;
+  revolutSubscriptionId?: string;
+  stripeSubscriptionId?: string;
+  planName: SubscriptionPlanName;
+  category?: SubscriptionCategory;
+  officesCount?: number;
+  billingCycle?: string;
+  amountPaidGbp: number;
+  amountMinor?: number;
+  currency: string;
+  status: string;
+  paymentMethodType?: string;
+  failureReason?: string;
+  paidAt?: string;
+  createdAt?: string;
+}
+
+export interface CreateCheckoutSessionPayload {
+  provider?: PaymentProvider;
+  planName: SubscriptionPlanName;
+  category: SubscriptionCategory;
+  pricingModel?: "overview" | "detailed";
+  officesCount: number;
+  agentsCount?: number;
+  tier?: string;
+  businessModel?: string;
+  isStartup: boolean;
+  hasIcefDiscount: boolean;
+  educatorType?: EducatorType;
+  successUrl?: string;
+  cancelUrl?: string;
+  failureUrl?: string;
+}
+
+export interface CreateCheckoutSessionResponse {
+  success?: boolean;
+  provider?: PaymentProvider;
+  url?: string;
+  checkoutUrl?: string;
+  checkout_url?: string;
+  orderId?: string;
+  revolutOrderId?: string;
+  revolutSubscriptionId?: string;
+  subscriptionId?: string;
+  subscription?: SubscriptionDetails;
+  message?: string;
+  error?: string;
+}
+
+export interface VerifyPaymentPayload {
+  orderId?: string;
+  subscriptionId?: string;
+  sessionId?: string;
+  provider?: PaymentProvider;
+}
+
+export interface VerifyPaymentResponse {
+  success?: boolean;
+  verified: boolean;
+  status?: SubscriptionStatus;
+  orderState?: string;
+  subscription?: SubscriptionDetails | null;
+  message?: string;
+  error?: string;
+}
+
+// AI Student Interview Types
+export type StudentInterviewStatus =
+  | "Sent"
+  | "Scheduled"
+  | "Rescheduled"
+  | "In Progress"
+  | "Completed"
+  | "Cancelled"
+  | "Expired";
+
+export interface InterviewInstruction {
+  title: string;
+  description: string;
+}
+
+export interface InterviewTranscriptTurn {
+  speaker: "student" | "agent";
+  text: string;
+  itemId?: string | null;
+  timestamp?: string;
+}
+
+export interface InterviewHistoryEntry {
+  action: string;
+  previousStatus?: string | null;
+  newStatus?: string | null;
+  previousScheduledAt?: string | null;
+  newScheduledAt?: string | null;
+  timezone?: string | null;
+  reason?: string | null;
+  actorType?: "agent" | "student" | "system";
+  timestamp: string;
+}
+
+export interface InterviewReport {
+  overallScore: number | null;
+  recommendation: "Recommended" | "Conditional" | "Needs Review" | "Not Recommended" | null;
+  englishProficiency?: {
+    score: number | null;
+    level: string | null;
+    summary: string | null;
+  };
+  academicIntent?: {
+    score: number | null;
+    summary: string | null;
+  };
+  financialPreparedness?: {
+    score: number | null;
+    summary: string | null;
+  };
+  ukviCredibility?: {
+    score: number | null;
+    riskLevel: "Low" | "Medium" | "High" | null;
+    summary: string | null;
+  };
+  strengths: string[];
+  concerns: string[];
+  questionEvaluations: Array<{
+    question: string;
+    answerSummary: string;
+    score: number;
+    feedback: string;
+  }>;
+  executiveSummary: string | null;
+  model?: string | null;
+  generatedAt?: string | null;
+  error?: string | null;
+}
+
+export interface StudentInterviewRecord {
+  _id: string;
+  studentId:
+    | string
+    | {
+        _id: string;
+        firstName?: string;
+        lastName?: string;
+        emailId?: string;
+        mobileNumber?: string;
+      };
+  agentId: string;
+  interviewCode?: string | null;
+  invitationTitle: string;
+  platform?: string;
+  studentEmailSnapshot: string;
+  status: StudentInterviewStatus;
+  scheduledAt?: string | null;
+  timezone?: string;
+  durationMinutes?: number;
+  expiryHours?: number;
+  expiresAt: string;
+  questions: string[];
+  instructions: InterviewInstruction[];
+  studentDetails?: {
+    fullName?: string | null;
+    email?: string | null;
+    phone?: string | null;
+  };
+  consent?: {
+    accepted: boolean;
+    recordingConsent: boolean;
+    aiProcessingConsent: boolean;
+    acceptedAt?: string | null;
+  };
+  deviceChecks?: {
+    webcamGranted: boolean;
+    microphoneGranted: boolean;
+    micTested: boolean;
+    demoTranscript?: string | null;
+  };
+  recordingUrl?: string | null;
+  recordingMimeType?: string | null;
+  recordingSizeBytes?: number | null;
+  transcript: InterviewTranscriptTurn[];
+  report?: InterviewReport | null;
+  rescheduleHistory: InterviewHistoryEntry[];
+  invitationSentAt?: string;
+  completedAt?: string | null;
+  cancelledAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PortalInterviewView {
+  id: string;
+  invitationTitle: string;
+  status: StudentInterviewStatus;
+  scheduledAt?: string | null;
+  timezone: string;
+  durationMinutes: number;
+  durationSeconds: number;
+  remainingSeconds: number;
+  expiresAt: string;
+  instructions: InterviewInstruction[];
+  demoQuestion: string;
+  questionsCount: number;
+  studentDetails: {
+    fullName: string;
+    email: string;
+    phone: string;
+  };
+  agentName: string;
+  consent?: {
+    accepted: boolean;
+    recordingConsent: boolean;
+    aiProcessingConsent: boolean;
+  };
+  deviceChecks?: {
+    webcamGranted: boolean;
+    microphoneGranted: boolean;
+    micTested: boolean;
+    demoTranscript?: string | null;
+  };
+  transcript: InterviewTranscriptTurn[];
+  completedAt?: string | null;
+}
+
+

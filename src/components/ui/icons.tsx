@@ -158,3 +158,15 @@ export const LeaveManagementIcon=()=>(props: React.SVGProps<SVGSVGElement>)=>(
 </defs>
 </svg>
 )
+
+export const InterviewManagementIcon = () => {
+    const InterviewManagementSvg = (props: React.SVGProps<SVGSVGElement>) => (
+        <svg {...props} width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="4" y="6" width="24" height="16" rx="2.5" stroke="currentColor" strokeWidth="2"/>
+<path d="M12 26H20M16 22V26" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>
+<circle cx="14" cy="14" r="3" stroke="currentColor" strokeWidth="1.8"/>
+<path d="M19.5 12.5L23 10.5V17.5L19.5 15.5V12.5Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"/>
+</svg>
+    );
+    return InterviewManagementSvg;
+};

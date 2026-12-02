@@ -1,7 +1,7 @@
 "use client";
 
-import { PlusIcon, Trash2, Pencil } from "lucide-react";
-import React, { useState, useEffect } from "react";
+import { PlusIcon, Trash2, Pencil, Mic } from "lucide-react";
+import React, { useState, useEffect, useCallback } from "react";
 import StudentInfo from "./info";
 import AddStudent from "./addStudent";
 import DeleteConfirmDialog from "./DeleteConfirmDialog";
@@ -30,6 +30,11 @@ type StudentApiResponse = {
     companyName: string;
     role: string;
   }>;
+  preferredRegionAndCollege?: Array<{
+    region?: string;
+    country?: string;
+    collegeName?: string;
+  }>;
   agentId?: {
     firstName: string;
     lastName: string;
@@ -37,11 +42,12 @@ type StudentApiResponse = {
 };
 
 const ENTRIES_OPTIONS = [8, 16, 24];
-const TOTAL = 50;
 
 const mapStudentToAgent = (student: StudentApiResponse): Agent => {
   const latestJob = student.employmentInformation?.[student.employmentInformation.length - 1];
   const designation = latestJob?.role || "Student";
+  const firstPref = student.preferredRegionAndCollege?.[0];
+  const location = firstPref?.country || firstPref?.region || "Not Specified";
 
   return {
     id: student._id,
@@ -49,7 +55,7 @@ const mapStudentToAgent = (student: StudentApiResponse): Agent => {
     designation: designation,
     mobile: student.mobileNumber,
     email: student.emailId,
-    location: "Not Specified",
+    location,
     avatar: "/avatar.jpg",
     verified: "blue",
     online: true,
@@ -65,42 +71,43 @@ const StudentManagementHome: React.FC = () => {
   const [showEntriesDropdown, setShowEntriesDropdown] = useState(false);
   const [showAddAgent, setShowAddAgent] = useState(false);
   const [viewingAgent, setViewingAgent] = useState<Agent | null>(null);
+  const [viewingInitialTab, setViewingInitialTab] = useState<"info" | "preference" | "interviews">("info");
   const [failedAvatars, setFailedAvatars] = useState<Set<string>>(new Set());
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deleteStudentId, setDeleteStudentId] = useState<string | null>(null);
   const [deleteStudentName, setDeleteStudentName] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  useEffect(() => {
-    const fetchStudents = async () => {
-      try {
-        setLoading(true);
-        const token = localStorage.getItem("authToken");
-        const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/api/students`, {
-          method: "GET",
-          headers: {
-            "Authorization": `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-        });
+  const fetchStudents = useCallback(async () => {
+    try {
+      setLoading(true);
+      const token = localStorage.getItem("authToken");
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/api/students`, {
+        method: "GET",
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+      });
 
-        if (!response.ok) {
-          throw new Error("Failed to fetch students");
-        }
-
-        const data: StudentApiResponse[] = await response.json();
-        const mappedAgents = data.map(mapStudentToAgent);
-        setAgents(mappedAgents);
-      } catch (error) {
-        console.error("Error fetching students:", error);
-        toast.error("Failed to load students");
-      } finally {
-        setLoading(false);
+      if (!response.ok) {
+        throw new Error("Failed to fetch students");
       }
-    };
 
-    fetchStudents();
+      const data: StudentApiResponse[] = await response.json();
+      const mappedAgents = data.map(mapStudentToAgent);
+      setAgents(mappedAgents);
+    } catch (error) {
+      console.error("Error fetching students:", error);
+      toast.error("Failed to load students");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void fetchStudents();
+  }, [fetchStudents]);
 
   const filtered = agents.filter(
     (a) =>
@@ -170,7 +177,7 @@ const StudentManagementHome: React.FC = () => {
     setDeleteStudentName(null);
   };
 
-  const totalPages = Math.ceil(agents.length / entriesPerPage) || 1;
+  const totalPages = Math.ceil(filtered.length / entriesPerPage) || 1;
 
   const getPageNumbers = () => {
     const pages: (number | string)[] = [];
@@ -211,7 +218,15 @@ const StudentManagementHome: React.FC = () => {
         >
           ← Back to Student Management
         </button>
-        <AddStudent onClose={() => setShowAddAgent(false)} />
+        <AddStudent
+          onSubmit={() => {
+            void fetchStudents();
+          }}
+          onClose={() => {
+            setShowAddAgent(false);
+            void fetchStudents();
+          }}
+        />
       </div>
     );
   }
@@ -221,12 +236,23 @@ const StudentManagementHome: React.FC = () => {
       <div className="space-y-4">
         <button
           type="button"
-          onClick={() => setViewingAgent(null)}
+          onClick={() => {
+            setViewingAgent(null);
+            void fetchStudents();
+          }}
           className="text-white/80 hover:text-white text-sm"
         >
           ← Back to Student Management
         </button>
-        <StudentInfo studentId={viewingAgent.id} onClose={() => setViewingAgent(null)} />
+        <StudentInfo
+          studentId={viewingAgent.id}
+          initialTab={viewingInitialTab}
+          onClose={() => {
+            setViewingAgent(null);
+            setViewingInitialTab("info");
+            void fetchStudents();
+          }}
+        />
       </div>
     );
   }
@@ -240,7 +266,10 @@ const StudentManagementHome: React.FC = () => {
             type="text"
             placeholder="Search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setCurrentPage(1);
+            }}
             className="w-full bg-white text-gray-800 placeholder-gray-400 px-4 py-2 pr-10 rounded border border-gray-200 focus:outline-none"
           />
           <svg className="absolute right-3 top-2.5 w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -341,20 +370,40 @@ const StudentManagementHome: React.FC = () => {
                       <div className="flex items-center justify-center gap-2">
                         {/* View */}
                         <button
-                          onClick={() => setViewingAgent({...agent, id: agent.id})}
-                          className="w-8 h-8 bg-[#F68E2D] hover:bg-[#e57d1f] rounded-lg flex items-center justify-center transition-colors"
+                          onClick={() => {
+                            setViewingInitialTab("info");
+                            setViewingAgent({ ...agent, id: agent.id });
+                          }}
+                          className="w-8 h-8 bg-[#F68E2D] hover:bg-[#e57d1f] rounded-lg flex items-center justify-center transition-colors cursor-pointer"
                           aria-label="View"
+                          title="View Student Info"
                         >
                           <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.477 0 8.268 2.943 9.542 7-1.274 4.057-5.065 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                           </svg>
                         </button>
-                        {/* Edit and Delete buttons... */}
-                        <button 
-                          onClick={() => setViewingAgent({...agent, id: agent.id})}
-                          className="w-7 h-7 rounded-md bg-[#3B49DF] hover:bg-[#3340c9] flex items-center justify-center transition-colors" 
-                          aria-label="Edit preference"
+                        {/* AI Interview */}
+                        <button
+                          onClick={() => {
+                            setViewingInitialTab("interviews");
+                            setViewingAgent({ ...agent, id: agent.id });
+                          }}
+                          className="w-7 h-7 rounded-md bg-emerald-600 hover:bg-emerald-700 flex items-center justify-center transition-colors cursor-pointer"
+                          aria-label="AI Interview"
+                          title="Send / Monitor AI Interview"
+                        >
+                          <Mic className="w-3.5 h-3.5 text-white" />
+                        </button>
+                        {/* Edit */}
+                        <button
+                          onClick={() => {
+                            setViewingInitialTab("info");
+                            setViewingAgent({ ...agent, id: agent.id });
+                          }}
+                          className="w-7 h-7 rounded-md bg-[#3B49DF] hover:bg-[#3340c9] flex items-center justify-center transition-colors cursor-pointer"
+                          aria-label="Edit student"
+                          title="Edit Student"
                         >
                           <Pencil className="w-3.5 h-3.5 text-white" />
                         </button>
@@ -433,7 +482,11 @@ const StudentManagementHome: React.FC = () => {
                 {ENTRIES_OPTIONS.map((opt) => (
                   <button
                     key={opt}
-                    onClick={() => { setEntriesPerPage(opt); setShowEntriesDropdown(false); }}
+                    onClick={() => {
+                      setEntriesPerPage(opt);
+                      setCurrentPage(1);
+                      setShowEntriesDropdown(false);
+                    }}
                     className={`block w-full text-left px-4 py-2 text-sm transition-colors ${
                       entriesPerPage === opt ? "bg-[#F68E2D] text-white" : "text-white hover:bg-[#1a1640]"
                     }`}
